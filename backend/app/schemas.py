@@ -86,3 +86,15 @@ class DropVersionResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DropVersionSummaryResponse(BaseModel):
+    version_number: int
+    prompt: str
+    created_at: datetime
+    is_current: bool
+    is_live: bool
+
+
+class DropVersionDetailResponse(DropVersionSummaryResponse):
+    html: str
