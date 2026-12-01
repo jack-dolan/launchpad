@@ -20,6 +20,7 @@ from app.schemas import (
     PromptHistoryEntry,
     UpdateDropRequest,
 )
+from app.versions import store_drop_version
 
 router = APIRouter()
 protected_router = APIRouter(prefix="/drops", tags=["drops"])
@@ -151,7 +152,7 @@ async def generate_drop_landing_page(
     drop.generated_html = generated_html
     drop.prompt_history = updated_prompt_history
 
-    await db.commit()
+    await store_drop_version(db, drop, html=generated_html, prompt=prompt_used)
     await db.refresh(drop)
     return GenerateResponse(html=generated_html, prompt_used=prompt_used)
 
