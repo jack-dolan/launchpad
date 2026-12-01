@@ -19,6 +19,7 @@ interface DropDetails {
   generated_html: string | null;
   prompt_history: PromptHistoryEntry[];
   status: "draft" | "published";
+  live_version_number: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -378,6 +379,7 @@ export function DropDetailsPage() {
         method: "POST",
       });
       setDrop(response);
+      await refreshVersions(drop.id);
       setShowPublishSuccessBanner(true);
       showSuccess({
         title: "Drop published",
@@ -464,6 +466,11 @@ export function DropDetailsPage() {
 
   const canCompare = Boolean(previousGeneratedHtml && drop?.generated_html) && !previewedVersion;
   const isCompareMode = canCompare && previewMode === "compare";
+  const currentVersionNumber = versions.reduce<number | null>(
+    (highest, version) =>
+      highest === null || version.version_number > highest ? version.version_number : highest,
+    null
+  );
   const generateButtonLabel = isGenerating
     ? "Generating..."
     : drop?.generated_html
@@ -810,7 +817,11 @@ export function DropDetailsPage() {
                       disabled={isPublishing || !drop.generated_html}
                       className="launchpad-button-secondary h-full w-full px-5 py-4 text-sm font-semibold uppercase tracking-[0.22em] disabled:opacity-45"
                     >
-                      {isPublishing ? "Publishing..." : drop.status === "published" ? "Republish" : "Publish"}
+                      {isPublishing
+                        ? "Publishing..."
+                        : drop.live_version_number === null
+                          ? "Publish"
+                          : "Republish"}
                     </button>
                   </div>
                   <div className="bg-[rgba(12,14,14,0.96)] p-4">
@@ -914,6 +925,8 @@ export function DropDetailsPage() {
                 versions={versions}
                 isLoading={isVersionsLoading}
                 error={versionsError}
+                liveVersionNumber={drop.live_version_number}
+                currentVersionNumber={currentVersionNumber}
                 previewedVersionNumber={previewedVersion?.version_number ?? null}
                 pendingVersionNumber={pendingVersionNumber}
                 restoringVersionNumber={restoringVersionNumber}
@@ -1183,6 +1196,8 @@ interface VersionHistoryPanelProps {
   versions: DropVersionSummary[];
   isLoading: boolean;
   error: string;
+  liveVersionNumber: number | null;
+  currentVersionNumber: number | null;
   previewedVersionNumber: number | null;
   pendingVersionNumber: number | null;
   restoringVersionNumber: number | null;
@@ -1194,12 +1209,19 @@ function VersionHistoryPanel({
   versions,
   isLoading,
   error,
+  liveVersionNumber,
+  currentVersionNumber,
   previewedVersionNumber,
   pendingVersionNumber,
   restoringVersionNumber,
   onPreview,
   onRestore,
 }: VersionHistoryPanelProps) {
+  const showLiveMismatch =
+    liveVersionNumber !== null &&
+    currentVersionNumber !== null &&
+    liveVersionNumber !== currentVersionNumber;
+
   return (
     <section className="launchpad-panel px-6 py-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1215,6 +1237,16 @@ function VersionHistoryPanel({
           {versions.length} version{versions.length === 1 ? "" : "s"}
         </span>
       </div>
+
+      {showLiveMismatch ? (
+        <p
+          role="status"
+          className="mt-6 border border-amber-300/30 bg-amber-400/10 px-4 py-4 text-sm leading-7 text-amber-100"
+        >
+          The live page is version {liveVersionNumber}. {"You're editing version "}
+          {currentVersionNumber}. Publish to update it.
+        </p>
+      ) : null}
 
       {isLoading ? (
         <div className="mt-6 space-y-3">
@@ -1266,6 +1298,11 @@ function VersionHistoryPanel({
                   </button>
 
                   <div className="flex items-center gap-2">
+                    {version.is_live ? (
+                      <span className="border border-[rgba(200,255,97,0.34)] bg-[var(--lp-accent)] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.22em] text-[#050606]">
+                        Live
+                      </span>
+                    ) : null}
                     {version.is_current ? (
                       <span className="border border-[rgba(200,255,97,0.34)] bg-[rgba(200,255,97,0.1)] px-3 py-1 text-[11px] uppercase tracking-[0.22em] text-[var(--lp-accent)]">
                         Current

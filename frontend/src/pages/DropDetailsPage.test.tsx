@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { DropDetailsPage } from "./DropDetailsPage";
@@ -31,6 +31,7 @@ interface MockDropDetails {
   generated_html: string | null;
   prompt_history: MockPromptHistoryEntry[];
   status: "draft" | "published";
+  live_version_number: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -65,6 +66,7 @@ function createDrop(overrides: Partial<MockDropDetails> = {}): MockDropDetails {
     generated_html: null,
     prompt_history: [],
     status: "draft",
+    live_version_number: null,
     created_at: "2026-03-18T12:00:00.000Z",
     updated_at: "2026-03-18T12:00:00.000Z",
     ...overrides,
@@ -438,5 +440,148 @@ describe("DropDetailsPage", () => {
       "srcdoc",
       earlierHtml
     );
+  });
+
+  it("marks the live version and warns when the live version is not the current one", async () => {
+    const versions = [
+      createVersion({ version_number: 1, prompt: "Create the first draft." }),
+      createVersion({ version_number: 2, prompt: "Bring the countdown forward.", is_live: true }),
+      createVersion({ version_number: 3, prompt: "Try a midnight palette.", is_current: true }),
+    ];
+
+    mockApi({
+      "GET /drops/drop-1": () =>
+        createDrop({
+          generated_html: "<html><body>Current page</body></html>",
+          status: "published",
+          live_version_number: 2,
+        }),
+      "GET /drops/drop-1/versions": () => versions,
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("3 versions")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("Live")).toBeInTheDocument();
+    expect(screen.getByText("Current")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "The live page is version 2. You're editing version 3. Publish to update it."
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("hides the live mismatch notice when the live version is the current one", async () => {
+    const versions = [
+      createVersion({ version_number: 1, prompt: "Create the first draft." }),
+      createVersion({
+        version_number: 2,
+        prompt: "Bring the countdown forward.",
+        is_current: true,
+        is_live: true,
+      }),
+    ];
+
+    mockApi({
+      "GET /drops/drop-1": () =>
+        createDrop({
+          generated_html: "<html><body>Current page</body></html>",
+          status: "published",
+          live_version_number: 2,
+        }),
+      "GET /drops/drop-1/versions": () => versions,
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("2 versions")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText(/The live page is version/)).not.toBeInTheDocument();
+  });
+
+  it("labels the publish button from live_version_number", async () => {
+    mockApi({
+      "GET /drops/drop-1": () =>
+        createDrop({
+          generated_html: "<html><body>Original</body></html>",
+          live_version_number: null,
+        }),
+      "GET /drops/drop-1/versions": () => [],
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled();
+    });
+
+    cleanup();
+
+    mockApi({
+      "GET /drops/drop-1": () =>
+        createDrop({
+          generated_html: "<html><body>Original</body></html>",
+          status: "published",
+          live_version_number: 1,
+        }),
+      "GET /drops/drop-1/versions": () => [],
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Republish" })).toBeEnabled();
+    });
+  });
+
+  it("refreshes the version list after publishing so the live marker and notice update", async () => {
+    let versionsResponse = [
+      createVersion({ version_number: 1, prompt: "Create the first draft.", is_current: true }),
+    ];
+
+    mockApi({
+      "GET /drops/drop-1": () =>
+        createDrop({
+          generated_html: "<html><body>Original</body></html>",
+          live_version_number: null,
+        }),
+      "GET /drops/drop-1/versions": () => versionsResponse,
+      "POST /drops/drop-1/publish": () => {
+        versionsResponse = [
+          createVersion({
+            version_number: 1,
+            prompt: "Create the first draft.",
+            is_current: true,
+            is_live: true,
+          }),
+        ];
+        return createDrop({
+          generated_html: "<html><body>Original</body></html>",
+          status: "published",
+          live_version_number: 1,
+        });
+      },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled();
+    });
+    expect(screen.queryByText("Live")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Live")).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("button", { name: "Republish" })).toBeInTheDocument();
+    expect(screen.queryByText(/The live page is version/)).not.toBeInTheDocument();
   });
 });
