@@ -11,16 +11,24 @@ from app.codex_service import (
     validate_landing_page_html,
 )
 from app.database import get_db
-from app.models import Drop, DropStatus, User
+from app.models import Drop, DropStatus, DropVersion, User
 from app.schemas import (
     CreateDropRequest,
     DropResponse,
+    DropVersionDetailResponse,
+    DropVersionSummaryResponse,
     GenerateRequest,
     GenerateResponse,
     PromptHistoryEntry,
     UpdateDropRequest,
 )
-from app.versions import store_drop_version
+from app.versions import (
+    backfill_drop_versions,
+    find_drop_version,
+    latest_version_number,
+    load_drop_versions,
+    store_drop_version,
+)
 
 router = APIRouter()
 protected_router = APIRouter(prefix="/drops", tags=["drops"])
@@ -115,6 +123,86 @@ async def delete_drop(
     await db.delete(drop)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def version_summary(
+    version: DropVersion,
+    current_version_number: int,
+) -> DropVersionSummaryResponse:
+    """Build the list-shaped response for a version."""
+    return DropVersionSummaryResponse(
+        version_number=version.version_number,
+        prompt=version.prompt,
+        created_at=version.created_at,
+        is_current=version.version_number == current_version_number,
+        is_live=version.is_live,
+    )
+
+
+def version_detail(
+    version: DropVersion,
+    current_version_number: int,
+) -> DropVersionDetailResponse:
+    """Build the single-version response, including the page HTML."""
+    return DropVersionDetailResponse(
+        **version_summary(version, current_version_number).model_dump(),
+        html=version.html,
+    )
+
+
+@protected_router.get("/{drop_id}/versions", response_model=list[DropVersionSummaryResponse])
+async def list_drop_versions(
+    drop_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[DropVersionSummaryResponse]:
+    """List a drop's page versions oldest to newest, without the page HTML."""
+    drop = await get_user_drop_or_404(drop_id, current_user.id, db)
+    await backfill_drop_versions(db, drop)
+    versions = await load_drop_versions(db, drop)
+    current_version_number = versions[-1].version_number if versions else 0
+    return [version_summary(version, current_version_number) for version in versions]
+
+
+@protected_router.get("/{drop_id}/versions/{version_number}", response_model=DropVersionDetailResponse)
+async def get_drop_version(
+    drop_id: str,
+    version_number: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DropVersionDetailResponse:
+    """Return one version of a drop's page, including its HTML."""
+    drop = await get_user_drop_or_404(drop_id, current_user.id, db)
+    await backfill_drop_versions(db, drop)
+    version = await find_drop_version(db, drop, version_number)
+    if version is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
+
+    current_version_number = await latest_version_number(db, drop)
+    return version_detail(version, current_version_number)
+
+
+@protected_router.post(
+    "/{drop_id}/versions/{version_number}/restore",
+    response_model=DropVersionDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def restore_drop_version(
+    drop_id: str,
+    version_number: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DropVersionDetailResponse:
+    """Copy an older version forward as the drop's new current page."""
+    drop = await get_user_drop_or_404(drop_id, current_user.id, db)
+    await backfill_drop_versions(db, drop)
+    version = await find_drop_version(db, drop, version_number)
+    if version is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
+
+    drop.generated_html = version.html
+    restored = await store_drop_version(db, drop, html=version.html, prompt=version.prompt)
+    return version_detail(restored, restored.version_number)
 
 
 @protected_router.post("/{drop_id}/generate", response_model=GenerateResponse)
