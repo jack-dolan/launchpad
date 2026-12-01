@@ -61,6 +61,7 @@ class DropResponse(BaseModel):
     generated_html: str | None
     prompt_history: list[PromptHistoryEntry]
     status: DropStatus
+    live_version_number: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -74,3 +75,27 @@ class GenerateRequest(BaseModel):
 class GenerateResponse(BaseModel):
     html: str
     prompt_used: str
+
+
+class DropVersionResponse(BaseModel):
+    id: str
+    drop_id: str
+    version_number: int
+    html: str
+    prompt: str
+    is_live: bool
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class DropVersionSummaryResponse(BaseModel):
+    version_number: int
+    prompt: str
+    created_at: datetime
+    is_current: bool
+    is_live: bool
+
+
+class DropVersionDetailResponse(DropVersionSummaryResponse):
+    html: str
