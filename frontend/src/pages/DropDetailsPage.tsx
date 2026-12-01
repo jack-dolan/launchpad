@@ -35,6 +35,18 @@ interface GenerateResponse {
   prompt_used: string;
 }
 
+interface DropVersionSummary {
+  version_number: number;
+  prompt: string;
+  created_at: string;
+  is_current: boolean;
+  is_live: boolean;
+}
+
+interface DropVersionDetail extends DropVersionSummary {
+  html: string;
+}
+
 const VIBE_OPTIONS = [
   { label: "Streetwear Hype", value: "streetwear hype" },
   { label: "Luxury Minimal", value: "luxury minimal" },
@@ -60,6 +72,12 @@ export function DropDetailsPage() {
   const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
   const [previewMode, setPreviewMode] = useState<"latest" | "compare">("latest");
   const [previousGeneratedHtml, setPreviousGeneratedHtml] = useState<string | null>(null);
+  const [versions, setVersions] = useState<DropVersionSummary[]>([]);
+  const [previewedVersion, setPreviewedVersion] = useState<DropVersionDetail | null>(null);
+  const [versionsError, setVersionsError] = useState("");
+  const [isVersionsLoading, setIsVersionsLoading] = useState(true);
+  const [pendingVersionNumber, setPendingVersionNumber] = useState<number | null>(null);
+  const [restoringVersionNumber, setRestoringVersionNumber] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -108,6 +126,41 @@ export function DropDetailsPage() {
       setIsActivityOpen(true);
     }
   }, [isGenerating]);
+
+  useEffect(() => {
+    if (!drop?.id) {
+      return;
+    }
+
+    let isActive = true;
+    setIsVersionsLoading(true);
+    setVersionsError("");
+
+    apiFetch<DropVersionSummary[]>(`/drops/${drop.id}/versions`)
+      .then((response) => {
+        if (isActive) {
+          setVersions(response);
+        }
+      })
+      .catch((loadError: unknown) => {
+        if (isActive) {
+          setVersionsError(
+            loadError instanceof ApiError
+              ? loadError.message
+              : "Unable to load page versions right now."
+          );
+        }
+      })
+      .finally(() => {
+        if (isActive) {
+          setIsVersionsLoading(false);
+        }
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [drop?.id]);
 
   const publicUrl =
     drop && typeof window !== "undefined" ? `${window.location.origin}/drops/${drop.id}/public` : "";
@@ -193,7 +246,9 @@ export function DropDetailsPage() {
       );
       setPreviousGeneratedHtml(currentGeneratedHtml);
       setPreviewMode(currentGeneratedHtml ? "compare" : "latest");
+      setPreviewedVersion(null);
       setIterationPrompt("");
+      await refreshVersions(drop.id);
       showSuccess({
         title: drop.generated_html ? "Iteration applied" : "Page generated",
         description: drop.generated_html
@@ -214,6 +269,100 @@ export function DropDetailsPage() {
       }
     } finally {
       setIsGenerating(false);
+    }
+  }
+
+  async function refreshVersions(dropId: string) {
+    try {
+      const response = await apiFetch<DropVersionSummary[]>(`/drops/${dropId}/versions`);
+      setVersions(response);
+      setVersionsError("");
+    } catch {
+      setVersionsError("Unable to refresh page versions right now.");
+    }
+  }
+
+  async function handlePreviewVersion(versionNumber: number) {
+    if (!drop) {
+      return;
+    }
+
+    if (versions.some((version) => version.version_number === versionNumber && version.is_current)) {
+      handleShowCurrentPage();
+      return;
+    }
+
+    setPendingVersionNumber(versionNumber);
+
+    try {
+      const version = await apiFetch<DropVersionDetail>(
+        `/drops/${drop.id}/versions/${versionNumber}`
+      );
+      setPreviewedVersion(version);
+      setPreviewMode("latest");
+    } catch (previewError) {
+      if (previewError instanceof ApiError) {
+        showError({
+          title: "Could not load that version",
+          description: previewError.message,
+        });
+      } else {
+        showError({
+          title: "Could not load that version",
+          description: "Unable to load this page version right now.",
+        });
+      }
+    } finally {
+      setPendingVersionNumber(null);
+    }
+  }
+
+  function handleShowCurrentPage() {
+    setPreviewedVersion(null);
+    setPreviewMode("latest");
+  }
+
+  async function handleRestoreVersion(versionNumber: number) {
+    if (!drop) {
+      return;
+    }
+
+    setRestoringVersionNumber(versionNumber);
+
+    try {
+      const restored = await apiFetch<DropVersionDetail>(
+        `/drops/${drop.id}/versions/${versionNumber}/restore`,
+        { method: "POST" }
+      );
+      const [updatedDrop, updatedVersions] = await Promise.all([
+        apiFetch<DropDetails>(`/drops/${drop.id}`),
+        apiFetch<DropVersionSummary[]>(`/drops/${drop.id}/versions`),
+      ]);
+
+      setDrop(updatedDrop);
+      setVersions(updatedVersions);
+      setVersionsError("");
+      setPreviewedVersion(null);
+      setPreviewMode("latest");
+      setPreviousGeneratedHtml(null);
+      showSuccess({
+        title: "Version restored",
+        description: `Version ${versionNumber} is now the current page, stored as version ${restored.version_number}.`,
+      });
+    } catch (restoreError) {
+      if (restoreError instanceof ApiError) {
+        showError({
+          title: "Could not restore version",
+          description: restoreError.message,
+        });
+      } else {
+        showError({
+          title: "Could not restore version",
+          description: "Unable to restore this page version right now.",
+        });
+      }
+    } finally {
+      setRestoringVersionNumber(null);
     }
   }
 
@@ -313,7 +462,7 @@ export function DropDetailsPage() {
     }
   }
 
-  const canCompare = Boolean(previousGeneratedHtml && drop?.generated_html);
+  const canCompare = Boolean(previousGeneratedHtml && drop?.generated_html) && !previewedVersion;
   const isCompareMode = canCompare && previewMode === "compare";
   const generateButtonLabel = isGenerating
     ? "Generating..."
@@ -531,6 +680,22 @@ export function DropDetailsPage() {
 
               <div className="relative min-h-[78vh] bg-[linear-gradient(180deg,rgba(255,255,255,0.02),transparent),rgba(6,7,7,0.98)]">
                 <div className="pointer-events-none absolute inset-0 launchpad-halftone opacity-[0.06]" />
+                {previewedVersion ? (
+                  <div className="relative border-b border-[rgba(200,255,97,0.3)] bg-[rgba(200,255,97,0.08)] px-6 py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm text-[var(--lp-fg)]">
+                        Viewing version {previewedVersion.version_number}, not the current page
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleShowCurrentPage}
+                        className="launchpad-button-secondary px-4 py-2 text-[11px] font-medium uppercase tracking-[0.22em]"
+                      >
+                        Back to current page
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 {isCompareMode ? (
                   <div className="overflow-x-auto px-6 pb-6 pt-6">
                     <div className="grid min-w-[820px] grid-cols-2 gap-4">
@@ -555,16 +720,28 @@ export function DropDetailsPage() {
                 ) : (
                   <div className="px-6 pb-6 pt-6">
                     <PreviewStage
-                      title={drop.generated_html ? "Current version" : "Preview waiting"}
-                      description={
-                        drop.generated_html
-                          ? "This is the current landing page draft reflected on the drop."
-                          : "Generate the first version to bring the landing page into focus."
+                      title={
+                        previewedVersion
+                          ? `Version ${previewedVersion.version_number}`
+                          : drop.generated_html
+                            ? "Current version"
+                            : "Preview waiting"
                       }
-                      html={drop.generated_html}
+                      description={
+                        previewedVersion
+                          ? "An earlier page kept in the version history. Restore it to make it the current page."
+                          : drop.generated_html
+                            ? "This is the current landing page draft reflected on the drop."
+                            : "Generate the first version to bring the landing page into focus."
+                      }
+                      html={previewedVersion ? previewedVersion.html : drop.generated_html}
                       dropName={drop.name}
                       device={previewDevice}
-                      frameTitle={`${drop.name} generated preview`}
+                      frameTitle={
+                        previewedVersion
+                          ? `${drop.name} version ${previewedVersion.version_number} preview`
+                          : `${drop.name} generated preview`
+                      }
                     />
                   </div>
                 )}
@@ -732,6 +909,17 @@ export function DropDetailsPage() {
                   </div>
                 </div>
               </section>
+
+              <VersionHistoryPanel
+                versions={versions}
+                isLoading={isVersionsLoading}
+                error={versionsError}
+                previewedVersionNumber={previewedVersion?.version_number ?? null}
+                pendingVersionNumber={pendingVersionNumber}
+                restoringVersionNumber={restoringVersionNumber}
+                onPreview={handlePreviewVersion}
+                onRestore={handleRestoreVersion}
+              />
 
               <form onSubmit={handleSaveMetadata} className="launchpad-panel px-6 py-6">
                 <div className="flex items-start justify-between gap-4">
@@ -987,6 +1175,121 @@ function GenerationActivityPanel({
           </div>
         </div>
       ) : null}
+    </section>
+  );
+}
+
+interface VersionHistoryPanelProps {
+  versions: DropVersionSummary[];
+  isLoading: boolean;
+  error: string;
+  previewedVersionNumber: number | null;
+  pendingVersionNumber: number | null;
+  restoringVersionNumber: number | null;
+  onPreview: (versionNumber: number) => void;
+  onRestore: (versionNumber: number) => void;
+}
+
+function VersionHistoryPanel({
+  versions,
+  isLoading,
+  error,
+  previewedVersionNumber,
+  pendingVersionNumber,
+  restoringVersionNumber,
+  onPreview,
+  onRestore,
+}: VersionHistoryPanelProps) {
+  return (
+    <section className="launchpad-panel px-6 py-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="launchpad-label text-[var(--lp-accent)]">Page versions</p>
+          <h2 className="mt-3 text-2xl font-semibold text-[var(--lp-fg)]">Version history</h2>
+          <p className="mt-3 max-w-2xl text-sm leading-7 text-[var(--lp-muted)]">
+            Every generated page is stored as a numbered version. Preview an older page, then restore
+            it to make it the current page again.
+          </p>
+        </div>
+        <span className="launchpad-label border border-white/10 px-3 py-1 text-[var(--lp-muted)]">
+          {versions.length} version{versions.length === 1 ? "" : "s"}
+        </span>
+      </div>
+
+      {isLoading ? (
+        <div className="mt-6 space-y-3">
+          <div className="launchpad-shimmer h-20 border border-white/10 bg-white/[0.04]" />
+          <div className="launchpad-shimmer h-20 border border-white/10 bg-white/[0.04]" />
+        </div>
+      ) : error ? (
+        <p className="mt-6 border border-rose-400/30 bg-rose-500/10 px-4 py-4 text-sm text-rose-200">
+          {error}
+        </p>
+      ) : versions.length === 0 ? (
+        <p className="mt-6 border border-dashed border-white/10 bg-[rgba(8,9,9,0.72)] px-4 py-5 text-sm leading-7 text-[var(--lp-muted)]">
+          No page versions yet. Generate the first landing page to start the history.
+        </p>
+      ) : (
+        <div className="mt-6 space-y-3">
+          {versions.map((version) => {
+            const isPreviewed = previewedVersionNumber === version.version_number;
+
+            return (
+              <article
+                key={version.version_number}
+                className={`border px-4 py-4 ${
+                  isPreviewed
+                    ? "border-[rgba(200,255,97,0.34)] bg-[rgba(200,255,97,0.06)]"
+                    : "border-white/10 bg-[rgba(8,9,9,0.72)]"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onPreview(version.version_number)}
+                    disabled={pendingVersionNumber !== null}
+                    className="min-w-0 flex-1 text-left disabled:cursor-not-allowed"
+                  >
+                    <span className="launchpad-label text-[var(--lp-fg)]">
+                      Version {version.version_number}
+                    </span>
+                    <span
+                      className="mt-2 block truncate text-sm text-[var(--lp-fg)]"
+                      title={version.prompt}
+                    >
+                      {version.prompt.trim() || "No prompt recorded"}
+                    </span>
+                    <span className="mt-1 block text-[11px] uppercase tracking-[0.18em] text-[var(--lp-muted)]">
+                      {formatActivityTimestamp(version.created_at)}
+                      {pendingVersionNumber === version.version_number ? " / loading preview" : ""}
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    {version.is_current ? (
+                      <span className="border border-[rgba(200,255,97,0.34)] bg-[rgba(200,255,97,0.1)] px-3 py-1 text-[11px] uppercase tracking-[0.22em] text-[var(--lp-accent)]">
+                        Current
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onRestore(version.version_number)}
+                        disabled={restoringVersionNumber !== null}
+                        aria-label={`Restore version ${version.version_number}`}
+                        className="launchpad-button-secondary px-3 py-2 text-[11px] uppercase tracking-[0.22em]"
+                      >
+                        {restoringVersionNumber === version.version_number
+                          ? "Restoring..."
+                          : "Restore"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
