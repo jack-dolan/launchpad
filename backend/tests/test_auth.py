@@ -64,3 +64,7 @@ async def test_me_endpoint_requires_auth(async_client: AsyncClient) -> None:
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Not authenticated"}
+
+
+def test_deliberately_broken():
+    assert False
