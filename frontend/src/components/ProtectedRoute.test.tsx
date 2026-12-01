@@ -23,7 +23,6 @@ describe("ProtectedRoute", () => {
     render(
       <MemoryRouter
         initialEntries={["/dashboard"]}
-        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
       >
         <Routes>
           <Route path="/login" element={<div>Login Screen</div>} />
@@ -46,7 +45,6 @@ describe("ProtectedRoute", () => {
     render(
       <MemoryRouter
         initialEntries={["/dashboard"]}
-        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
       >
         <Routes>
           <Route path="/login" element={<div>Login Screen</div>} />
