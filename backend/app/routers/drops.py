@@ -25,8 +25,11 @@ from app.schemas import (
 from app.versions import (
     backfill_drop_versions,
     find_drop_version,
+    find_live_version,
     latest_version_number,
+    live_version_number,
     load_drop_versions,
+    mark_version_live,
     store_drop_version,
 )
 
@@ -43,16 +46,23 @@ async def get_user_drop_or_404(drop_id: str, user_id: str, db: AsyncSession) -> 
     return drop
 
 
+async def drop_response(db: AsyncSession, drop: Drop) -> DropResponse:
+    """Build a drop response that reports which version is live."""
+    response = DropResponse.model_validate(drop)
+    response.live_version_number = await live_version_number(db, drop)
+    return response
+
+
 @protected_router.get("/", response_model=list[DropResponse])
 async def list_drops(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> list[Drop]:
+) -> list[DropResponse]:
     """List the authenticated user's drops."""
     result = await db.execute(
         select(Drop).where(Drop.user_id == current_user.id).order_by(Drop.created_at.desc())
     )
-    return list(result.scalars().all())
+    return [await drop_response(db, drop) for drop in result.scalars().all()]
 
 
 @protected_router.post("/", response_model=DropResponse, status_code=status.HTTP_201_CREATED)
@@ -60,7 +70,7 @@ async def create_drop(
     payload: CreateDropRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> Drop:
+) -> DropResponse:
     """Create a new draft drop for the authenticated user."""
     drop = Drop(
         user_id=current_user.id,
@@ -75,7 +85,7 @@ async def create_drop(
     db.add(drop)
     await db.commit()
     await db.refresh(drop)
-    return drop
+    return await drop_response(db, drop)
 
 
 @protected_router.get("/{drop_id}", response_model=DropResponse)
@@ -83,9 +93,10 @@ async def get_drop(
     drop_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> Drop:
+) -> DropResponse:
     """Return a single drop owned by the authenticated user."""
-    return await get_user_drop_or_404(drop_id, current_user.id, db)
+    drop = await get_user_drop_or_404(drop_id, current_user.id, db)
+    return await drop_response(db, drop)
 
 
 @protected_router.put("/{drop_id}", response_model=DropResponse)
@@ -94,7 +105,7 @@ async def update_drop(
     payload: UpdateDropRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> Drop:
+) -> DropResponse:
     """Update editable metadata for a drop owned by the authenticated user."""
     drop = await get_user_drop_or_404(drop_id, current_user.id, db)
 
@@ -109,7 +120,7 @@ async def update_drop(
 
     await db.commit()
     await db.refresh(drop)
-    return drop
+    return await drop_response(db, drop)
 
 
 @protected_router.delete("/{drop_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -250,8 +261,8 @@ async def publish_drop(
     drop_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> Drop:
-    """Publish a drop once generated HTML is available."""
+) -> DropResponse:
+    """Publish a drop and make its current version the live page."""
     drop = await get_user_drop_or_404(drop_id, current_user.id, db)
     if drop.generated_html is None:
         raise HTTPException(
@@ -259,31 +270,58 @@ async def publish_drop(
             detail="Generate the landing page before publishing",
         )
 
+    await backfill_drop_versions(db, drop)
+    versions = await load_drop_versions(db, drop)
+    if not versions:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Generate the landing page before publishing",
+        )
+    current_version = versions[-1]
+
     try:
-        drop.generated_html = validate_landing_page_html(drop.generated_html)
+        validated_html = validate_landing_page_html(current_version.html)
     except LandingPageValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Stored landing page HTML is invalid: {exc}",
         ) from exc
 
+    current_version.html = validated_html
+    drop.generated_html = validated_html
+    for version in versions:
+        version.is_live = version.version_number == current_version.version_number
+
     drop.status = DropStatus.PUBLISHED
     await db.commit()
     await db.refresh(drop)
-    return drop
+    return await drop_response(db, drop)
 
 
 @router.get("/public/drops/{drop_id}", response_class=HTMLResponse, tags=["drops"])
 async def get_public_drop(drop_id: str, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
-    """Return the published landing page HTML for a public drop."""
+    """Return the version that is currently live for a published drop."""
     result = await db.execute(
         select(Drop).where(Drop.id == drop_id, Drop.status == DropStatus.PUBLISHED)
     )
     drop = result.scalar_one_or_none()
-    if drop is None or drop.generated_html is None:
+    if drop is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Published drop not found")
 
-    return HTMLResponse(content=drop.generated_html)
+    live_version = await find_live_version(db, drop)
+    if live_version is None:
+        await backfill_drop_versions(db, drop)
+        live_version = await find_live_version(db, drop)
+    if live_version is None:
+        first_version = await find_drop_version(db, drop, 1)
+        if first_version is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Published drop not found",
+            )
+        live_version = await mark_version_live(db, drop, first_version)
+
+    return HTMLResponse(content=live_version.html)
 
 
 router.include_router(protected_router)

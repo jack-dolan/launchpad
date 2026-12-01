@@ -61,6 +61,7 @@ class DropResponse(BaseModel):
     generated_html: str | None
     prompt_history: list[PromptHistoryEntry]
     status: DropStatus
+    live_version_number: int | None = None
     created_at: datetime
     updated_at: datetime
 

@@ -36,6 +36,39 @@ async def find_drop_version(
     )
 
 
+async def find_live_version(db: AsyncSession, drop: Drop) -> DropVersion | None:
+    """Return the version a drop's public URL serves, or None when no version is live."""
+    return await db.scalar(
+        select(DropVersion)
+        .where(
+            DropVersion.drop_id == drop.id,
+            DropVersion.is_live.is_(True),
+        )
+        .order_by(DropVersion.version_number.desc())
+        .limit(1)
+    )
+
+
+async def live_version_number(db: AsyncSession, drop: Drop) -> int | None:
+    """Return the version number of the drop's live page, or None when nothing is live."""
+    live_version = await find_live_version(db, drop)
+    return live_version.version_number if live_version else None
+
+
+async def mark_version_live(
+    db: AsyncSession,
+    drop: Drop,
+    version: DropVersion,
+) -> DropVersion:
+    """Make one version the live page and clear the flag on the drop's other versions."""
+    for candidate in await load_drop_versions(db, drop):
+        candidate.is_live = candidate.version_number == version.version_number
+
+    await db.commit()
+    await db.refresh(version)
+    return version
+
+
 async def store_drop_version(
     db: AsyncSession,
     drop: Drop,
