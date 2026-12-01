@@ -2,7 +2,17 @@ from datetime import UTC, datetime
 from enum import Enum
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, Enum as SqlEnum, ForeignKey, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Enum as SqlEnum,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -66,3 +76,32 @@ class Drop(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="drops")
+    versions: Mapped[list["DropVersion"]] = relationship(
+        back_populates="drop",
+        cascade="all, delete-orphan",
+        order_by="DropVersion.version_number",
+    )
+
+
+class DropVersion(Base):
+    __tablename__ = "drop_versions"
+    __table_args__ = (UniqueConstraint("drop_id", "version_number", name="uq_drop_version_number"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    drop_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("drops.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    html: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    is_live: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    drop: Mapped[Drop] = relationship(back_populates="versions")

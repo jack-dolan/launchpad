@@ -74,3 +74,15 @@ class GenerateRequest(BaseModel):
 class GenerateResponse(BaseModel):
     html: str
     prompt_used: str
+
+
+class DropVersionResponse(BaseModel):
+    id: str
+    drop_id: str
+    version_number: int
+    html: str
+    prompt: str
+    is_live: bool
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
